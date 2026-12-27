@@ -1,9 +1,5 @@
 # Morse Light Trainer
 
-## Disclaimer
-
-This is an unofficial, vibe-coded project. I only made it because I couldn't find anything else like it. It isn't affiliated with or endorsed by the Marine Department or any training institute, and passing here doesn't guarantee a pass in the real exam.
-
 If you're new to Morse code, learn it by sound first at [LCWO.net](https://lcwo.net) (Learn CW Online), then come back here to practise reading it by light.
 
 ## Download
