@@ -38,12 +38,17 @@ python3 that comes with macOS has an old Tk).
 
 ## Using it
 
-- **One answer sheet**: 60 characters (Part A), then one message (Part B).
-- **Full recording**: a test message, then Member A and Member B, about 30 minutes,
-  as in the exam.
+- **Full recording**: 60 characters (Part A), then one message (Part B), about
+  13 minutes.
+- **Characters only** and **Message only** practise one part.
 - Type while you watch the lamp. Letters fill the boxes in order; in the message,
-  press Space after each word. Leave a box empty if you miss something.
+  press Space after each word. Leave a box empty if you miss something. The cursor
+  moves to the message by itself.
 - When the recording ends you get 10 minutes to tidy up. Then press **Mark**.
+- **Retry** plays the same exam again on a clean sheet, at any time. **New exam**
+  makes a different one.
+- Shortcuts: Ctrl+Enter to start or mark, Ctrl+R to retry, Ctrl+N for a new exam,
+  Esc to stop (Cmd instead of Ctrl on a Mac).
 - **F11** shows the lamp full screen. Typing still goes into the answer sheet.
 - **View** switches between light and dark, or follows your computer's setting.
 - **File > Open** plays any CW Player text file. **File > Save** writes the exam as

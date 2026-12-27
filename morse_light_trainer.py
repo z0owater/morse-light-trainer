@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Morse Light Trainer 1.2.1
+Morse Light Trainer 1.3.0
 
 Practice for receiving Morse signals by flashing light, as in the Proficiency
 in Communications practical for the Certificate of Competency (Deck Officer)
@@ -432,7 +432,7 @@ class Sheet:
 class Exam:
     """A playable text plus the answer sheets it fills."""
 
-    def __init__(self, text, messages=None, source="generated", mode="sheet"):
+    def __init__(self, text, messages=None, source="generated", mode="full"):
         self.text, self.source, self.mode = text, source, mode
         self.blocks = parse_blocks(text)
         self.sheets, self.test = [], None
@@ -457,7 +457,7 @@ class Exam:
             b["sheet"] = cur.id
         many = len(self.sheets) > 1
         for sh in self.sheets:
-            sh.label = ("Member " + "ABCDEFGH"[sh.id]) if many else "Answer sheet"
+            sh.label = ("Sheet %d" % (sh.id + 1)) if many else "Answer sheet"
         for b in self.blocks:
             if b.get("role") != "test":
                 part = "characters" if b["kind"] == "chars" else "message"
@@ -505,20 +505,12 @@ def pick_messages(k, s):
 def build_exam(mode, s):
     st, gap = s["group_style"], " " * s["pause_spaces"]
     parts, metas = [], []
-    if mode == "full":
-        m = pick_messages(2, s)
-        parts.append(block_text(make_groups(6, st)))
-        for msg in m:
-            parts.append(block_text(make_groups(12, st)))
-            parts.append(block_text(msg["words"], lower=True))
-            metas.append(msg)
-    else:
-        if mode in ("sheet", "partA"):
-            parts.append(block_text(make_groups(12, st)))
-        if mode in ("sheet", "partB"):
-            msg = pick_messages(1, s)[0]
-            parts.append(block_text(msg["words"], lower=True))
-            metas.append(msg)
+    if mode in ("full", "partA"):
+        parts.append(block_text(make_groups(12, st)))
+    if mode in ("full", "partB"):
+        msg = pick_messages(1, s)[0]
+        parts.append(block_text(msg["words"], lower=True))
+        metas.append(msg)
     return Exam(gap.join(parts), metas, "generated", mode)
 
 
@@ -623,11 +615,11 @@ def selftest():
     sheets = [Timeline(block_text(groups) + " " * s["pause_spaces"] + block_text(m["words"], True), 10, 5, 1).total
               for m in in_range]
     mean = sum(sheets) / len(sheets)
-    ok &= check(12 * 60 <= mean <= 16 * 60, "One answer sheet (Part A + Part B): %s on average, %s to %s" % (
+    ok &= check(12 * 60 <= mean <= 16 * 60, "Full recording (Part A + Part B): %s on average, %s to %s" % (
         fmt_time(mean), fmt_time(min(sheets)), fmt_time(max(sheets))))
     full = build_exam("full", s)
-    t_full = Timeline(full.text, 10, 5, 1).total
-    ok &= check(25 * 60 <= t_full <= 35 * 60, "Full recording (test + member A + member B): %s" % fmt_time(t_full))
+    ok &= check([b["kind"] for b in full.blocks] == ["chars", "msg"] and len(full.sheets) == 1,
+                "Full recording is one sheet: characters, then a message")
     print("  Sample Part A: " + block_text(groups))
     lengths = {}
     for m in MESSAGES:
@@ -642,7 +634,7 @@ def selftest():
         ex = load_exam(p)
         shape = [(sh.label, len(sh.groups or []), len(sh.msg["words"]) if sh.msg else 0) for sh in ex.sheets]
         t = Timeline(ex.text.lstrip(), 10, 5, 1).total
-        ok &= check(shape == [("Member A", 12, 20), ("Member B", 12, 20)] and 22 * 60 <= t <= 26 * 60,
+        ok &= check(shape == [("Sheet 1", 12, 20), ("Sheet 2", 12, 20)] and 22 * 60 <= t <= 26 * 60,
                     "Morse practice 01.txt: %s; plays %s" % (", ".join("%s %d groups + %d words" % x for x in shape), fmt_time(t)))
     else:
         print("  Morse practice 01.txt not found in %s, skipped" % PRACTICE_DIR)
@@ -656,8 +648,14 @@ def selftest():
     back = Exam(cw_file_text(full, s), None, "saved file", "file")
     same = [(b["kind"], b["words"]) for b in full.blocks] == [(b["kind"], b["words"]) for b in back.blocks]
     same &= [sh.msg["code"] for sh in back.sheets] == [sh.msg["code"] for sh in full.sheets]
-    ok &= check(same and shape_of(back) == ["test 6", "A 12", "A message", "B 12", "B message"],
-                "Save a full exam and open it again: " + ", ".join(shape_of(back)))
+    ok &= check(same and shape_of(back) == ["A 12", "A message"],
+                "Save a full recording and open it again: " + ", ".join(shape_of(back)))
+    # Files with a test message and two sheets, as saved by 1.2 and used in the Practice folder.
+    gap2 = " " * s["pause_spaces"]
+    two = Exam(gap2.join([block_text(make_groups(6, "g1")), full.text, build_exam("full", s).text]), None, "file", "file")
+    ok &= check(shape_of(two) == ["test 6", "A 12", "A message", "B 12", "B message"] and
+                [x.label for x in two.sheets] == ["Sheet 1", "Sheet 2"],
+                "Open a file with two sheets: " + ", ".join(shape_of(two)))
 
     sh = Sheet(0, "Answer sheet")
     sh.groups = groups
@@ -1042,19 +1040,25 @@ class SheetView(tk.Frame):
         if part == "a":
             self.cells[i].select_range(0, "end")
 
-    def focus_first(self):
-        """Put the cursor on this sheet: back where it was, or in the first box."""
-        try:
-            f = self.focus_get()
-        except Exception:
-            f = None
-        if f in self.cells or f in self.boxes:
-            return
+    def focus_part(self, part):
+        """Put the cursor in one part: back where it was, or in the first box."""
         cur = self.app.cursor
-        if cur and cur[0] is self:
-            (self._focus_a if cur[1] == "a" else self._focus_b)(cur[2])
-        elif self.cells:
-            self._focus_a(0)
+        i = cur[2] if cur and cur[0] is self and cur[1] == part else 0
+        if part == "a" and self.cells:
+            self._focus_a(i)
+        else:
+            self._focus_b(i)
+
+    def focus_first(self):
+        self.focus_part("a" if self.cells else "b")
+
+    def has_answers(self):
+        return any(e.get() for e in self.cells + self.boxes)
+
+    def _next_a(self, i):
+        """The box after i; the message follows the last character."""
+        if i + 1 < len(self.cells):
+            self._focus_a(i + 1)
         else:
             self._focus_b(0)
 
@@ -1081,7 +1085,7 @@ class SheetView(tk.Frame):
             e.delete(0, "end")
             return "break"
         if k in ("Right", "space", "Return", "KP_Enter"):
-            self._focus_a(i + 1)
+            self._next_a(i)
             return "break"
         if k == "Left":
             self._focus_a(i - 1)
@@ -1095,7 +1099,7 @@ class SheetView(tk.Frame):
         if ch and ch.isascii() and ch.isalnum():
             e.delete(0, "end")
             e.insert(0, ch.upper())
-            self._focus_a(i + 1)
+            self._next_a(i)
             return "break"
         if ch and ch.isprintable():
             return "break"
@@ -1153,7 +1157,10 @@ class SheetView(tk.Frame):
             self._focus_b(i - 1)
             return "break"
         if k == "BackSpace" and not e.get():
-            self._focus_b(i - 1)
+            if i:
+                self._focus_b(i - 1)
+            else:
+                self._focus_a(len(self.cells) - 1)
             return "break"
         if ch and ch.isascii() and ch.isalnum():
             if e.selection_present():
@@ -1218,12 +1225,12 @@ class SheetView(tk.Frame):
         top.pack(fill="x")
         tk.Label(top, text=" PASS " if res["pass"] else " FAIL ", font=a.f_badge, bg=OK_BG if res["pass"] else BAD_BG,
                  fg=OK_FG if res["pass"] else BAD_FG).pack(side="left")
-        tk.Label(top, text="  " + ("Your result" if self.sheet.label == "Answer sheet" else self.sheet.label + " result"),
+        tk.Label(top, text="  " + ("Result" if self.sheet.label == "Answer sheet" else self.sheet.label),
                  font=a.f_bold, bg=PANEL, fg=INK).pack(side="left")
         grid = tk.Frame(box, bg=PANEL)
         grid.pack(fill="x", pady=(8, 2))
         row = 0
-        for key, name, unit in (("A", "Characters", "correct"), ("B", "Message", "words")):
+        for key, name in (("A", "Characters"), ("B", "Message")):
             if key not in res:
                 continue
             r = res[key]
@@ -1232,20 +1239,12 @@ class SheetView(tk.Frame):
             tk.Label(grid, text="%d%%" % r["pct"], font=a.f_mono, bg=PANEL, fg=INK).grid(row=row, column=2)
             tk.Label(grid, text=" PASS " if r["pass"] else " FAIL ", font=a.f_badge_s, bg=OK_BG if r["pass"] else BAD_BG,
                      fg=OK_FG if r["pass"] else BAD_FG).grid(row=row, column=3, padx=(12, 0))
-            note = "Pass needs %d of %d %s (%d%%)." % (r["need"], r["n"], unit, self.app.s["pass_pct"])
-            if key == "B":
-                note += " A wrong, misspelt or blank word counts as wrong."
-            tk.Label(grid, text=note, font=a.f_small, bg=PANEL, fg=INK2).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(0, 4))
-            row += 2
+            row += 1
         msg = self.sheet.msg
         if msg:
             self.body.update_idletasks()
             wrap = max(int(300 * a.z), self.body.winfo_reqwidth() - int(40 * a.z))   # never wider than the sheet
             tk.Label(box, text=msg["text"], font=a.f_sent, bg=PANEL, fg=INK, wraplength=wrap, justify="left").pack(anchor="w", pady=(6, 0))
-            if msg.get("code"):
-                src = "ICS General section, signal %s, chapter %s (%s), %d words" % (
-                    msg["code"], msg["chapter"], CHAPTERS[msg["chapter"]], len(msg["words"]))
-                tk.Label(box, text=src, font=a.f_small, bg=PANEL, fg=INK2).pack(anchor="w")
         errs = []
         if "A" in res:
             for i, (g, e) in enumerate(zip(res["A"]["got"], res["A"]["exp"])):
@@ -1263,7 +1262,7 @@ class SheetView(tk.Frame):
                     errs.append("Word %d: sent %s, %s" % (i + 1, e, ("you wrote " + g) if g else "blank"))
         notes = []
         if any(res[k]["shift"] for k in ("A", "B") if k in res):
-            notes.append("Some answers are one box out of place. Leave a box empty when you miss something, so the rest line up.")
+            notes.append("Some answers are one box out of place.")
         if "B" in res and res["B"]["extra"]:
             notes.append("Boxes filled after the end of the message are not counted.")
         if self.app.exam_note:
@@ -1312,8 +1311,8 @@ class SettingsDialog(tk.Toplevel):
 
         # timing
         r = self._spin(t_time, 0, "Speed (wpm)", "wpm", 5, 40)
-        r = self._spin(t_time, r, "Spaces between characters (one space = 3 dots)", "space", 1, 10)
-        r = self._spin(t_time, r, "Spaces between words (one space = 7 dots)", "spacew", 1, 20)
+        r = self._spin(t_time, r, "Spaces between characters", "space", 1, 10)
+        r = self._spin(t_time, r, "Spaces between words", "spacew", 1, 20)
         self.readout = ttk.Label(t_time, text="", foreground=INK2, justify="left")
         self.readout.grid(row=r, column=0, columnspan=3, sticky="w", pady=(4, 10))
         r = self._spin(t_time, r + 1, "Pause between parts (spaces)", "pause_spaces", 0, 120)
@@ -1347,8 +1346,7 @@ class SettingsDialog(tk.Toplevel):
                         command=self.draw_preview).grid(row=r, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ttk.Checkbutton(t_lamp, text="Glow around the lit lamp", variable=self.v_glow,
                         command=self.draw_preview).grid(row=r + 1, column=0, columnspan=3, sticky="w")
-        r = self._spin(t_lamp, r + 2, "Lamp diameter (mm)", "lamp_mm", 1, 60, 0.5,
-                       "the exam lamp is about 9 mm")
+        r = self._spin(t_lamp, r + 2, "Lamp diameter (mm)", "lamp_mm", 1, 60, 0.5)
         ttk.Button(t_lamp, text="Calibrate size with a card...", command=lambda: CalibrateDialog(app, self)).grid(
             row=r, column=0, sticky="w", pady=(6, 0))
 
@@ -1554,7 +1552,7 @@ class CalibrateDialog(tk.Toplevel):
 
 
 class App:
-    MODES = [("sheet", "One answer sheet"), ("full", "Full recording"), ("partA", "Characters only"), ("partB", "Message only")]
+    MODES = [("full", "Full recording"), ("partA", "Characters only"), ("partB", "Message only")]
 
     def __init__(self, root):
         self.root, self.s = root, load_settings()
@@ -1574,7 +1572,7 @@ class App:
             pass
         self.state, self.exam, self.run, self.views = "idle", None, None, []
         self.lamps, self.full_win, self.tidy_end, self.exam_note = [], None, None, ""
-        self.loaded_path, self.cursor, self.check_ok = None, None, None
+        self.loaded_path, self.cursor, self.check_ok, self.state_at = None, None, None, 0.0
         self._build()
         self.new_exam()
         root.bind("<F11>", lambda e: self.toggle_full())
@@ -1632,7 +1630,9 @@ class App:
                 pass
         elif self.base_theme:
             st.theme_use(self.base_theme)
-        st.configure("Big.TButton", font=(self.sans, 10, "bold"), padding=(12, 5))
+        st.configure("Big.TButton", font=(self.sans, 10, "bold"), padding=(16, 5))
+        st.configure("Act.TButton", padding=(12, 5))
+        st.layout("Plain.TNotebook.Tab", [])        # one sheet needs no tab
         r = self.root
         r.option_add("*TCombobox*Listbox.background", PAPER)
         r.option_add("*TCombobox*Listbox.foreground", INK)
@@ -1695,6 +1695,15 @@ class App:
         m_file.add_separator()
         m_file.add_command(label="Exit", command=self.quit)
         menu.add_cascade(label="File", menu=m_file)
+        m_exam = tk.Menu(menu, tearoff=0)
+        m_exam.add_command(label="Start", command=self.start, accelerator=acc + "+Enter")
+        m_exam.add_command(label="Stop", command=self.stop, accelerator="Esc")
+        m_exam.add_command(label="Mark", command=self.mark, accelerator=acc + "+Enter")
+        m_exam.add_separator()
+        m_exam.add_command(label="Retry", command=self.retry, accelerator=acc + "+R")
+        m_exam.add_command(label="New exam", command=self.new_exam, accelerator=acc + "+N")
+        m_exam.add_command(label="Replay with captions", command=self.replay)
+        menu.add_cascade(label="Exam", menu=m_exam)
         m_lamp = tk.Menu(menu, tearoff=0)
         m_lamp.add_command(label="Test lamp (V V V)", command=self.test_lamp)
         m_lamp.add_command(label="Full-screen lamp", command=self.toggle_full, accelerator="F11")
@@ -1726,50 +1735,49 @@ class App:
         r.configure(menu=menu)
         r.bind("<%s-o>" % mod, lambda e: self.open_file())
         r.bind("<%s-s>" % mod, lambda e: self.save_file())
+        self.mod = mod
+        self._bind_keys(r)
+        self.menu, self.m_file, self.m_exam, self.m_lamp = menu, m_file, m_exam, m_lamp
 
         bar = ttk.Frame(r, padding=(10, 8))
         bar.pack(fill="x")
-        ttk.Label(bar, text="Practise:", font=self.f_bold).pack(side="left", padx=(0, 6))
-        self.mode = tk.StringVar(value="sheet")
+        self.mode = tk.StringVar(value="full")
         self.mode_btns = []
         for val, label in self.MODES:
             b = ttk.Radiobutton(bar, text=label, value=val, variable=self.mode, command=self.on_mode)
             b.pack(side="left", padx=4)
             self.mode_btns.append(b)
-        self.b_stop = ttk.Button(bar, text="■ Stop", command=self.stop)
-        self.b_start = ttk.Button(bar, text="▶ Start", style="Big.TButton", command=self.start)
-        self.b_full = ttk.Button(bar, text="Full-screen lamp", command=self.toggle_full)
-        self.b_test = ttk.Button(bar, text="Test lamp", command=self.test_lamp)
-        for b in (self.b_full, self.b_test, self.b_stop, self.b_start):
-            b.pack(side="right", padx=4)
+        # Only the buttons that do something in the current state are shown; see set_state.
+        self.acts = {}
+        for key, label, style, cmd in (("start", "▶ Start", "Big.TButton", self.start),
+                                       ("stop", "■ Stop", "Act.TButton", self.stop),
+                                       ("mark", "✓ Mark", "Big.TButton", self.mark),
+                                       ("retry", "↻ Retry", "Act.TButton", self.retry),
+                                       ("retry_big", "↻ Retry", "Big.TButton", self.retry),
+                                       ("new", "New exam", "Act.TButton", self.new_exam),
+                                       ("replay", "Replay with captions", "Act.TButton", self.replay)):
+            self.acts[key] = ttk.Button(bar, text=label, style=style, command=lambda c=cmd: self._click(c))
+        self.tidy = ttk.Label(bar, text="", font=self.f_mono)
 
         pane = tk.PanedWindow(r, orient="horizontal", sashwidth=6, bg=PANEL, bd=0)
         pane.pack(fill="both", expand=True, padx=10, pady=(0, 6))
-        lamp_canvas = tk.Canvas(pane, bg=self.s["stage_bg"], highlightthickness=0, width=int(420 * self.z))
+        left = ttk.Frame(pane)
+        tools = ttk.Frame(left, padding=(0, 8, 0, 0))
+        tools.pack(side="bottom", fill="x")
+        self.b_full = ttk.Button(tools, text="Full screen", command=self.toggle_full)
+        self.b_test = ttk.Button(tools, text="Test lamp", command=self.test_lamp)
+        self.b_full.pack(side="left")
+        self.b_test.pack(side="left", padx=6)
+        lamp_canvas = tk.Canvas(left, bg=self.s["stage_bg"], highlightthickness=0, width=int(420 * self.z))
         lamp_canvas.keep_colours = True
         self.lamp_main = LampView(self, lamp_canvas)
         self.lamps.append(self.lamp_main)
-        pane.add(lamp_canvas, minsize=int(260 * self.z), stretch="always")
+        lamp_canvas.pack(fill="both", expand=True)
+        pane.add(left, minsize=int(260 * self.z), stretch="always")
         right = ttk.Frame(pane)
         pane.add(right, minsize=int(520 * self.z), stretch="always")
         self.nb = ttk.Notebook(right)
         self.nb.pack(fill="both", expand=True)
-        act = ttk.Frame(right, padding=(0, 8, 0, 0))
-        act.pack(fill="x")
-        self.b_mark = ttk.Button(act, text="Mark my sheet", style="Big.TButton", command=self.mark)
-        self.b_replay = ttk.Button(act, text="Replay with captions", command=self.replay)
-        self.b_new = ttk.Button(act, text="New exam", command=self.new_exam)
-        self.b_mark.pack(side="left")
-        self.b_replay.pack(side="left", padx=6)
-        self.b_new.pack(side="left")
-        self.tidy = ttk.Label(act, text="", font=self.f_mono)
-        self.tidy.pack(side="right")
-        tip = ("Letters fill the boxes in order. In the message, press Space after each word. "
-               "Leave a box empty if you miss something.")
-        tip_lab = ttk.Label(right, text=tip, foreground=INK2, wraplength=int(500 * self.z))
-        tip_lab.pack(fill="x", pady=(6, 0))
-        tip_lab.bind("<Configure>", lambda e: tip_lab.configure(wraplength=max(100, e.width - 4)))
-
         self.scrolls = []
         r.bind_all("<MouseWheel>", self._wheel, add="+")
         r.bind_all("<Button-4>", lambda e: self._wheel(e, -1), add="+")
@@ -1779,8 +1787,6 @@ class App:
         sb.pack(fill="x")
         self.status = ttk.Label(sb, text="")
         self.status.pack(side="left")
-        self.timing_lab = ttk.Label(sb, text="", foreground=INK2)
-        self.timing_lab.pack(side="right")
 
     def _wheel(self, e, n=None):
         if n is None:
@@ -1795,30 +1801,64 @@ class App:
                 pass
 
     # state
+    SHOWN = {"idle": ("start",), "running": ("retry", "stop"), "review": ("stop",), "testing": ("stop",),
+             "done": ("new", "retry", "mark"), "marked": ("replay", "new", "retry_big")}
+
+    def _bind_keys(self, w):
+        """Shortcuts, on the main window and on the full-screen lamp."""
+        for key, cmd in (("Return", self.primary), ("r", self.retry), ("n", self.new_exam)):
+            w.bind("<%s-%s>" % (self.mod, key), lambda e, c=cmd: (c(), "break")[1])
+
+    def _click(self, cmd):
+        """The buttons change places with the state, so the second half of a double click is ignored."""
+        if time.monotonic() - self.state_at > 0.4:
+            cmd()
+
+    def primary(self):
+        (self.mark if self.state == "done" else self.start)()
+
     def set_state(self, st):
-        self.state = st
+        self.state, self.state_at = st, time.monotonic()
         busy = st in ("running", "review", "testing")
-        show = lambda b, on: b.state(["!disabled"] if on else ["disabled"])
-        show(self.b_start, st == "idle")
-        show(self.b_stop, busy)
-        show(self.b_test, not busy)
-        show(self.b_mark, st == "done")
-        show(self.b_replay, st == "marked")
-        show(self.b_new, not busy)
-        for b in self.mode_btns:
-            show(b, st in ("idle", "marked"))
-        for v in self.views:
-            if st == "marked" or st == "review":
-                v.lock(True)
-        if st != "done":
+        shown = self.SHOWN[st]
+        for b in list(self.acts.values()) + [self.tidy]:
+            b.pack_forget()
+        for key in reversed(shown):
+            self.acts[key].pack(side="right", padx=(8, 0))
+        if st == "done":
+            self.tidy.pack(side="right", padx=8)
+        else:
             self.tidy_end = None
             self.tidy.configure(text="")
-        self.update_timing_label()
+        for b in self.mode_btns + [self.b_test]:
+            b.state(["disabled"] if busy else ["!disabled"])
+        enable = lambda m, label, on: m.entryconfigure(label, state="normal" if on else "disabled")
+        for label, key in (("Start", "start"), ("Stop", "stop"), ("Mark", "mark"), ("Retry", "retry"),
+                           ("New exam", "new"), ("Replay with captions", "replay")):
+            enable(self.m_exam, label, key in shown or key + "_big" in shown)
+        enable(self.m_file, "Open CW Player text file...", not busy)
+        enable(self.m_lamp, "Test lamp (V V V)", not busy)
+        if not IS_MAC:
+            enable(self.menu, "Settings...", not busy)
+        if st in ("marked", "review"):
+            for v in self.views:
+                v.lock(True)
+        self._full_hint()
 
-    def update_timing_label(self):
-        s = self.s
-        self.timing_lab.configure(text="%d wpm, character spacing %d, word spacing %d, lamp %.1f mm"
-                                       % (s["wpm"], s["space"], s["spacew"], s["lamp_mm"]))
+    def _full_hint(self):
+        for l in self.lamps:
+            if l is not self.lamp_main:
+                l.hint = "Enter to start · Esc to exit" if self.state == "idle" else "Esc to exit"
+                l.redraw()
+
+    def ask(self, title, question):
+        return messagebox.askyesno(title, question, parent=self.full_win or self.root)
+
+    def ok_to_discard(self):
+        """Ask before unmarked answers are lost."""
+        if self.state not in ("running", "done") or not any(v.has_answers() for v in self.views):
+            return True
+        return self.ask("Unmarked answers", "Discard your answers?")
 
     def set_status(self, text):
         self.status.configure(text=text)
@@ -1834,26 +1874,33 @@ class App:
     def redraw_lamps(self):
         for l in self.lamps:
             l.redraw()
-        self.update_timing_label()
 
     # exam building
     def on_mode(self):
-        if self.state in ("idle", "marked"):
-            self.loaded_path = None
-            self.new_exam()
-
-    def new_exam(self):
         if self.state in ("running", "review", "testing"):
             return
+        if not self.ok_to_discard():
+            self.mode.set(self.exam.mode if self.exam.source == "generated" else "")
+            return
+        self.loaded_path = None
+        self.show_exam(build_exam(self.mode.get(), self.s))
+
+    def new_exam(self):
+        """Another exam of the same kind. An opened file has only one, so it goes back to a full recording."""
+        if self.state in ("running", "review", "testing") or not self.ok_to_discard():
+            return
         if self.loaded_path:
-            try:
-                ex = load_exam(self.loaded_path)
-            except Exception:
-                self.loaded_path = None
-                ex = build_exam(self.mode.get(), self.s)
-        else:
-            ex = build_exam(self.mode.get(), self.s)
-        self.show_exam(ex)
+            self.loaded_path = None
+            self.mode.set("full")
+        self.show_exam(build_exam(self.mode.get(), self.s))
+
+    def retry(self):
+        """The same exam again from the beginning, on a clean sheet."""
+        if self.state not in ("running", "done", "marked") or not self.ok_to_discard():
+            return
+        self._cancel_run()
+        self.show_exam(self.exam)
+        self.start()
 
     def show_exam(self, ex):
         self.exam, self.exam_note, self.cursor = ex, "", None
@@ -1869,14 +1916,17 @@ class App:
             v.pack(fill="both", expand=True)
             self.nb.add(sf, text="  %s  " % sh.label)
             self.views.append(v)
-        self.b_mark.configure(text="Mark both sheets" if len(ex.sheets) > 1 else "Mark my sheet")
+        self.nb.configure(style="TNotebook" if len(ex.sheets) > 1 else "Plain.TNotebook")
         self.set_state("idle")
-        tl = Timeline(ex.text.lstrip(), self.s["wpm"], self.s["space"], self.s["spacew"])
-        what = ("File %s" % os.path.basename(ex.source)) if ex.source != "generated" else dict(self.MODES)[ex.mode]
-        self.set_status("%s, about %s. Press Start.%s" % (
-            what, fmt_time(tl.total + self.s["countdown"]), "".join(" " + n for n in ex.notes)))
+        self._ready_status()
         self.lamp_text(note="", caption="", sub="", status="Ready")
         self.set_lamp(False)
+
+    def _ready_status(self):
+        ex = self.exam
+        tl = Timeline(ex.text.lstrip(), self.s["wpm"], self.s["space"], self.s["spacew"])
+        what = os.path.basename(ex.source) if ex.source != "generated" else dict(self.MODES)[ex.mode]
+        self.set_status("%s · %s%s" % (what, fmt_time(tl.total), "".join(" · " + n for n in ex.notes)))
 
     # running the lamp
     def start(self):
@@ -1889,14 +1939,15 @@ class App:
         self.s["recent"] = recent[-60:]
         save_settings(self.s)
         self.set_state("running")
-        self.set_status("Playing. F11 shows the lamp full screen.")
+        self.set_status("Playing")
+        self.views[0].focus_first()
         self._run(self.exam.text, "exam", self.s["countdown"])
 
     def replay(self):
         if self.state != "marked":
             return
         self.set_state("review")
-        self.set_status("Replay: each character is shown under the lamp as it is sent.")
+        self.set_status("Replay")
         self._run(self.exam.text, "review", 2)
 
     def test_lamp(self):
@@ -1919,11 +1970,11 @@ class App:
         tl = Timeline(text.lstrip(), wpm, space, spacew)    # a file plays as written, less its leading spaces
         offset = len(text) - len(text.lstrip())
         self.run = dict(tl=tl, purpose=purpose, t0=time.perf_counter() + lead, k=0, after=None, text=text, offset=offset,
-                        tab=None, edges=0, late=0.0, late_sum=0.0)
+                        block=None, edges=0, late=0.0, late_sum=0.0)
         self.set_lamp(False)
         self.lamp_text(caption="", sub="")
         self._tick()
-        self._ui_tick()
+        self._ui_tick(self.run)
 
     def _tick(self):
         r = self.run
@@ -1951,9 +2002,8 @@ class App:
         delay = nxt - (time.perf_counter() - r["t0"])
         r["after"] = self.root.after(max(1, int(delay * 1000)), self._tick)
 
-    def _ui_tick(self):
-        r = self.run
-        if not r:
+    def _ui_tick(self, r):
+        if self.run is not r:           # stopped, or started again
             return
         tl = r["tl"]
         now = time.perf_counter() - r["t0"]
@@ -1985,18 +2035,15 @@ class App:
                     status = "%s · %s %d of %d · %s" % (label, what, item[0] + 1, len(b["items"]), fmt_time(now))
                 else:
                     status = "%s · %s · %s" % (label, "call AA AA AA" if pos < (b["items"][0][0] if b["items"] else b["end"]) else "end AR", fmt_time(now))
-            # Switch to each member's sheet 5 s before their part.
+            # 5 s before each part, go to its sheet and put the cursor in its boxes.
             j = bisect.bisect_right(tl.sym_starts, now + 5.0) - 1
             tb = self._block_of(tl.syms[j][2] + r["offset"]) if j >= 0 else None
-            if tb is not None and "sheet" in tb and r["tab"] != tb["sheet"]:
-                r["tab"] = tb["sheet"]
-                try:
-                    if len(self.views) > 1:
-                        self.nb.select(tb["sheet"])
-                    if r["purpose"] == "exam":
-                        self.views[tb["sheet"]].focus_first()
-                except Exception:
-                    pass
+            if tb is not None and "sheet" in tb and r["block"] is not tb:
+                r["block"] = tb
+                if len(self.views) > 1:
+                    self.nb.select(tb["sheet"])
+                if r["purpose"] == "exam":
+                    self.views[tb["sheet"]].focus_part("a" if tb["kind"] == "chars" else "b")
             cap = sub = ""
             if r["purpose"] == "review" and sym and now <= sym[1] + tl.char_gap * 0.85:
                 cap = sym[3]
@@ -2005,7 +2052,7 @@ class App:
                     if s0 <= pos < s1:
                         sub = w[:len(re.sub(r"\s", "", r["text"][s0:pos + 1]))]
             self.lamp_text(note=note, caption=cap, sub=sub, status=status)
-        self.root.after(100, self._ui_tick)
+        self.root.after(100, self._ui_tick, r)
 
     def _block_of(self, pos):
         if not self.exam or not self.exam.blocks:
@@ -2019,13 +2066,17 @@ class App:
             return ""
         return "timing within %.1f ms of CW Player" % (r["late"] * 1000)
 
-    def _end(self, finished):
+    def _cancel_run(self):
         r, self.run = self.run, None
         if r and r.get("after"):
             try:
                 self.root.after_cancel(r["after"])
             except Exception:
                 pass
+        return r
+
+    def _end(self, finished):
+        r = self._cancel_run()
         self.set_lamp(False)
         self.lamp_text(note="", caption="", sub="")
         if not r:
@@ -2050,35 +2101,43 @@ class App:
         if r["purpose"] == "review":
             self.set_state("marked")
             self.lamp_text(status="Replay finished" if finished else "Replay stopped")
-            self.set_status("Press New exam for another one.")
+            self.set_status(self.result)
             return
-        self.exam_note = "" if finished else "The recording was stopped early at %s." % fmt_time(now)
+        if now < 0:                     # stopped during the countdown
+            self.set_state("idle")
+            self.lamp_text(status="Ready")
+            self._ready_status()
+            return
+        if self.full_win is not None:   # back to the sheet to tidy up and mark
+            self.toggle_full()
+        self.exam_note = "" if finished else "Stopped early at %s." % fmt_time(now)
         self.set_state("done")
-        self.lamp_text(status=("End of recording" + (", " + timing if timing else ""))
-                       if finished else "Stopped at %s" % fmt_time(now))
-        self.set_status("Finished. You have 10 minutes to tidy up, then press Mark.")
+        self.lamp_text(status="End of recording" if finished else "Stopped at %s" % fmt_time(now))
+        self.set_status("Finished" if finished else "Stopped")
         self.tidy_end = time.time() + 600
-        self._tidy_tick()
+        self._tidy_tick(self.tidy_end)
         if self.views:
             try:
                 self.nb.select(0)
             except Exception:
                 pass
 
-    def _tidy_tick(self):
-        if self.state != "done" or not self.tidy_end:
+    def _tidy_tick(self, end):
+        if self.state != "done" or self.tidy_end != end:
             return
-        left = self.tidy_end - time.time()
-        self.tidy.configure(text=("Tidy-up time %s" % fmt_time(left)) if left > 0 else "Tidy-up time is over")
+        left = end - time.time()
+        self.tidy.configure(text=("Tidy-up %s" % fmt_time(left)) if left > 0 else "Tidy-up over")
         if left > 0:
-            self.root.after(500, self._tidy_tick)
+            self.root.after(500, self._tidy_tick, end)
 
     def stop(self):
         if not self.run:
             return
-        if self.run["purpose"] == "exam" and not messagebox.askyesno("Stop", "Stop the recording now?", parent=self.root):
+        r = self.run
+        if r["purpose"] == "exam" and time.perf_counter() > r["t0"] and not self.ask("Stop", "Stop the recording?"):
             return
-        self._end(False)
+        if self.run is r:               # it may have ended while the question was open
+            self._end(False)
 
     def on_escape(self):
         if self.full_win is not None:
@@ -2096,11 +2155,14 @@ class App:
             results.append(res)
             self.nb.tab(n, text="  %s: %s  " % (v.sheet.label, "PASS" if res["pass"] else "FAIL"))
         if self.exam.test and self.views:
-            tk.Label(self.views[0].res, text="Test message (not marked): " + "  ".join(self.exam.test), font=self.f_mono_s,
+            tk.Label(self.views[0].res, text="Test message: " + "  ".join(self.exam.test), font=self.f_mono_s,
                      bg=PAPER, fg=INK2).pack(anchor="w", pady=(6, 0))
         self.set_state("marked")
         passed = all(x["pass"] for x in results)
-        self.set_status(("Pass." if passed else "Fail.") + " Replay with captions shows what was sent.")
+        self.result = "Pass" if passed else "Fail"
+        self.set_status(self.result)
+        for sf in self.scrolls:
+            sf.canvas.yview_moveto(0)
         try:
             self.nb.select(0)
         except Exception:
@@ -2119,6 +2181,8 @@ class App:
             ex = load_exam(path)
         except Exception as e:
             messagebox.showerror("Can't use this file", str(e), parent=self.root)
+            return
+        if not self.ok_to_discard():
             return
         self.s["last_dir"] = os.path.dirname(path)
         save_settings(self.s)
@@ -2170,7 +2234,7 @@ class App:
         c = tk.Canvas(w, bg=self.s["stage_bg"], highlightthickness=0)
         c.keep_colours = True
         c.pack(fill="both", expand=True)
-        lv = LampView(self, c, hint="Esc to close. Typing still goes into the answer sheet.")
+        lv = LampView(self, c, hint="")
         lv.on = self.lamp_main.on
         lv.note, lv.caption, lv.sub, lv.status = (self.lamp_main.note, self.lamp_main.caption,
                                                    self.lamp_main.sub, self.lamp_main.status)
@@ -2180,8 +2244,10 @@ class App:
         if IS_MAC:
             w.bind("<Command-Control-f>", lambda e: self.toggle_full())
         w.bind("<Key>", self._full_key)
+        self._bind_keys(w)
         w.protocol("WM_DELETE_WINDOW", self.toggle_full)
         self.full_win = w
+        self._full_hint()
         self.style_window(w)
         w.focus_force()
 
@@ -2189,6 +2255,10 @@ class App:
         """Keys typed in the full-screen window fill the answer sheet."""
         if not self.views or ev.keysym in ("Escape", "F11"):
             return None
+        if self.state == "idle":        # nothing to write down yet
+            if ev.keysym in ("Return", "KP_Enter"):
+                self.start()
+            return "break"
         cur = self.cursor
         if not cur or cur[0] not in self.views:
             try:
@@ -2210,24 +2280,14 @@ class App:
         if self.state == "idle" and content and not self.loaded_path:
             self.new_exam()
         elif self.state == "idle" and self.exam:
-            tl = Timeline(self.exam.text.lstrip(), self.s["wpm"], self.s["space"], self.s["spacew"])
-            self.set_status("About %s. Press Start." % fmt_time(tl.total + self.s["countdown"]))
+            self._ready_status()
 
     def about(self):
-        u = dot_seconds(self.s["wpm"])
-        messagebox.showinfo("About", (
-            "Morse Light Trainer 1.2.1\n\n"
-            "Lamp timing follows CW Player 4.7.5:\n"
-            "  dot %.3f s, dash 3 dots, 1 dot inside a character\n"
-            "  3 x SPACE dots after every character\n"
-            "  (7 x SPACEW - 4) + 3 x SPACE dots for every space\n\n"
-            "%d ICS General-section messages of 10 to 20 words.\n"
-            "Using %d to %d words (%d messages).\n\n"
-            "Settings file:\n%s") % (u, len(MESSAGES), min(self.s["min_words"], self.s["max_words"]),
-                                      max(self.s["min_words"], self.s["max_words"]),
-                                      len(messages_in_range(self.s)), SETTINGS_PATH), parent=self.root)
+        messagebox.showinfo("About", "Morse Light Trainer 1.3.0", parent=self.root)
 
     def quit(self):
+        if not self.ok_to_discard():
+            return
         self.run = None
         try:
             if IS_WIN:
