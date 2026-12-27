@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- The explanations in the app are back: the tip under the answer sheet, the timing
+  line, the pass mark and signal details in the results, and the notes in Settings.
+
 ## 1.3.0
 
 - Retry: play the same exam again on a clean sheet, while it's playing or after marking.
